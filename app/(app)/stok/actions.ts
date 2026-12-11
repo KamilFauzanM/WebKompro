@@ -1,10 +1,11 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { wajibLogin } from "@/lib/auth";
-import { parseTanggalKalenderUtc } from "@/lib/tanggal";
+import { parseTanggalKalenderUtc, rentangWaktuHariJakartaUtc } from "@/lib/tanggal";
 
 function ke(tab: string, p: { ok?: string; galat?: string }): never {
   const q = new URLSearchParams({ tab });
@@ -14,83 +15,255 @@ function ke(tab: string, p: { ok?: string; galat?: string }): never {
   redirect(`/stok?${q.toString()}`);
 }
 
-/** Penerimaan stok manual. Perubahan batch dan mutasi dilakukan atomik. */
-export async function stokMasuk(fd: FormData) {
+const MAX_INT = 2_147_483_647;
+
+// ---------- Pemesanan (SP-YYYYMMDD-XXX) ----------
+export async function buatPemesanan(fd: FormData) {
   const sesi = await wajibLogin();
-  const obatId = Number(fd.get("obatId"));
-  const supplierRaw = Number(fd.get("supplierId"));
-  const supplierId = Number.isSafeInteger(supplierRaw) && supplierRaw > 0 ? supplierRaw : null;
-  const kodeBatch = String(fd.get("kodeBatch") || "").trim().toUpperCase();
-  const tanggalExp = String(fd.get("kedaluwarsa") || "").trim();
-  const kedaluwarsa = parseTanggalKalenderUtc(tanggalExp);
-  const jumlah = Number(fd.get("jumlah"));
-  const invoice = String(fd.get("invoice") || "").trim().slice(0, 100) || "TANPA-INVOICE";
+  const supplierId = Number(fd.get("supplierId"));
+  const catatan = String(fd.get("catatan") || "").trim().slice(0, 500) || null;
 
-  if (!Number.isSafeInteger(obatId) || obatId <= 0) {
-    ke("masuk", { galat: "Pilih obat terlebih dahulu." });
-  }
-  if (!kodeBatch || kodeBatch.length > 80) {
-    ke("masuk", { galat: "Kode batch wajib diisi (maksimal 80 karakter)." });
-  }
-  if (!kedaluwarsa) {
-    ke("masuk", { galat: "Tanggal kedaluwarsa tidak valid." });
-  }
-  if (!Number.isSafeInteger(jumlah) || jumlah <= 0 || jumlah > 2_147_483_647) {
-    ke("masuk", { galat: "Jumlah stok masuk harus berupa angka bulat lebih dari 0." });
+  if (!Number.isSafeInteger(supplierId) || supplierId <= 0) {
+    ke("pemesanan", { galat: "Pilih supplier terlebih dahulu." });
   }
 
-  let namaObat = "";
+  let nomorBaru = "";
   let galat: string | null = null;
 
   try {
     await db.$transaction(async (tx) => {
-      const obat = await tx.obat.findUnique({ where: { id: obatId }, select: { id: true, nama: true, hargaBeli: true } });
-      if (!obat) throw new Error("Obat tidak ditemukan.");
-      namaObat = obat.nama;
+      const sup = await tx.supplier.findUnique({ where: { id: supplierId }, select: { id: true } });
+      if (!sup) throw new Error("Supplier tidak ditemukan.");
 
-      if (supplierId && !(await tx.supplier.findUnique({ where: { id: supplierId }, select: { id: true } }))) {
-        throw new Error("Supplier tidak ditemukan.");
-      }
+      const { awal, akhir, penandaTanggal } = rentangWaktuHariJakartaUtc();
+      const yyyy = String(penandaTanggal.getUTCFullYear());
+      const mm = String(penandaTanggal.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(penandaTanggal.getUTCDate()).padStart(2, "0");
+      const prefix = `SP-${yyyy}${mm}${dd}-`;
 
-      const lama = await tx.batch.findUnique({ where: { obatId_kodeBatch: { obatId, kodeBatch } } });
-      if (lama && lama.kedaluwarsa.getTime() !== kedaluwarsa.getTime()) {
-        throw new Error("Kode batch sudah tercatat dengan tanggal kedaluwarsa berbeda. Periksa nomor batch.");
-      }
-
-      const hargaMasuk = Number.isSafeInteger(obat.hargaBeli) && obat.hargaBeli > 0 ? obat.hargaBeli : null;
-      const batch = await tx.batch.upsert({
-        where: { obatId_kodeBatch: { obatId, kodeBatch } },
-        update: { stok: { increment: jumlah }, ...(supplierId ? { supplierId } : {}) },
-        create: { obatId, kodeBatch, kedaluwarsa, stok: jumlah, supplierId, hargaBeli: hargaMasuk },
+      const hariIni = await tx.pemesanan.findMany({
+        where: { tanggal: { gte: awal, lt: akhir }, nomor: { startsWith: prefix } },
+        select: { nomor: true },
+        orderBy: { nomor: "desc" },
+        take: 1,
       });
+      const lastSeq = hariIni[0] ? Number(hariIni[0].nomor.slice(prefix.length)) || 0 : 0;
+      nomorBaru = `${prefix}${String(lastSeq + 1).padStart(3, "0")}`;
 
-      if (hargaMasuk !== null) {
-        const stokSebelumMasuk = batch.stok - jumlah;
-        // Jika HPP lama tidak diketahui sementara masih ada stok, jangan menebak HPP-nya.
-        if (stokSebelumMasuk === 0) {
-          await tx.batch.update({ where: { id: batch.id }, data: { hargaBeli: hargaMasuk } });
-        } else if (lama?.hargaBeli !== null && lama?.hargaBeli !== undefined) {
-          const nilaiLama = BigInt(stokSebelumMasuk) * BigInt(lama.hargaBeli);
-          const nilaiMasuk = BigInt(jumlah) * BigInt(hargaMasuk);
-          const kuantitasTotal = BigInt(batch.stok);
-          const hargaRata = Number((nilaiLama + nilaiMasuk + kuantitasTotal / BigInt(2)) / kuantitasTotal);
-          if (!Number.isSafeInteger(hargaRata) || hargaRata < 0 || hargaRata > 2_147_483_647) {
-            throw new Error("Perhitungan harga beli batch melebihi batas nominal yang didukung.");
-          }
-          await tx.batch.update({ where: { id: batch.id }, data: { hargaBeli: hargaRata } });
-        }
-      }
-
-      await tx.mutasi.create({
-        data: { batchId: batch.id, jenis: "Pembelian", jumlah, referensi: invoice, petugasId: sesi.id },
+      await tx.pemesanan.create({
+        data: { nomor: nomorBaru, supplierId, catatan, pembuatId: sesi.id, status: "Menunggu" },
       });
     }, { maxWait: 10_000, timeout: 20_000 });
   } catch (error) {
-    galat = error instanceof Error ? error.message : "Gagal menyimpan stok masuk.";
+    galat = error instanceof Error ? error.message : "Gagal membuat pemesanan.";
   }
 
-  if (galat) ke("masuk", { galat });
-  ke("daftar", { ok: `Stok masuk ${namaObat} (${kodeBatch}) sebanyak ${jumlah} berhasil disimpan.` });
+  if (galat) ke("pemesanan", { galat });
+  ke("pemesanan", { ok: `Pesanan ${nomorBaru} berhasil dibuat.` });
+}
+
+export async function batalkanPemesanan(fd: FormData) {
+  await wajibLogin();
+  const id = Number(fd.get("id"));
+  const p = await db.pemesanan.findUnique({ where: { id } });
+  if (!p) ke("pemesanan", { galat: "Pesanan tidak ditemukan." });
+  if (p.status !== "Menunggu") ke("pemesanan", { galat: `Pesanan ${p.nomor} sudah ${p.status.toLowerCase()}.` });
+  await db.pemesanan.update({ where: { id }, data: { status: "Dibatalkan" } });
+  ke("pemesanan", { ok: `Pesanan ${p.nomor} dibatalkan.` });
+}
+
+// ---------- Stok Masuk (Multi-item, Konsinyasi, Diskon %, PPN %) ----------
+export type BarisStokMasuk = {
+  obatId: number;
+  kodeBatch: string;
+  kedaluwarsa: string;
+  jumlah: number;
+  hargaDistributor: number;
+  diskonPersen: number;
+  ppnPersen: number;
+};
+
+export type InputStokMasuk = {
+  jenis: "Beli putus" | "Konsinyasi";
+  pemesananId: number | null;
+  supplierId: number;
+  invoice: string;
+  items: BarisStokMasuk[];
+};
+
+export async function simpanStokMasuk(input: InputStokMasuk): Promise<{ ok: true; pesan: string } | { ok: false; error: string }> {
+  const sesi = await wajibLogin();
+  const jenis = input.jenis === "Konsinyasi" ? "Konsinyasi" : "Beli putus";
+  const supplierId = Number(input.supplierId);
+  const pemesananId = input.pemesananId && Number.isSafeInteger(Number(input.pemesananId)) && Number(input.pemesananId) > 0
+    ? Number(input.pemesananId)
+    : null;
+  const invoice = String(input.invoice || "").trim().slice(0, 100) || "TANPA-INVOICE";
+
+  if (!Number.isSafeInteger(supplierId) || supplierId <= 0) {
+    return { ok: false, error: "Pilih supplier terlebih dahulu." };
+  }
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    return { ok: false, error: "Tambahkan minimal satu baris obat." };
+  }
+
+  const parsedItems: {
+    obatId: number;
+    kodeBatch: string;
+    kedaluwarsa: Date;
+    jumlah: number;
+    hargaDistributor: number;
+    diskonPersen: number;
+    ppnPersen: number;
+    hargaBeliBersih: number;
+    subtotal: number;
+  }[] = [];
+
+  for (let i = 0; i < input.items.length; i++) {
+    const it = input.items[i];
+    const no = i + 1;
+    const obatId = Number(it.obatId);
+    const kodeBatch = String(it.kodeBatch || "").trim().toUpperCase();
+    const kedaluwarsa = parseTanggalKalenderUtc(String(it.kedaluwarsa || "").trim());
+    const jumlah = Number(it.jumlah);
+    const hargaDistributor = Number(it.hargaDistributor);
+    const diskonPersen = Number(it.diskonPersen || 0);
+    const ppnPersen = Number(it.ppnPersen || 0);
+
+    if (!Number.isSafeInteger(obatId) || obatId <= 0) return { ok: false, error: `Baris ${no}: pilih obat.` };
+    if (!kodeBatch || kodeBatch.length > 80) return { ok: false, error: `Baris ${no}: kode batch wajib diisi.` };
+    if (!kedaluwarsa) return { ok: false, error: `Baris ${no}: tanggal kedaluwarsa tidak valid.` };
+    if (!Number.isSafeInteger(jumlah) || jumlah <= 0 || jumlah > MAX_INT) return { ok: false, error: `Baris ${no}: jumlah harus angka bulat > 0.` };
+    if (!Number.isSafeInteger(hargaDistributor) || hargaDistributor < 0 || hargaDistributor > MAX_INT) {
+      return { ok: false, error: `Baris ${no}: harga distributor tidak valid.` };
+    }
+    if (!Number.isFinite(diskonPersen) || diskonPersen < 0 || diskonPersen > 100) {
+      return { ok: false, error: `Baris ${no}: diskon harus antara 0% sampai 100%.` };
+    }
+    if (!Number.isFinite(ppnPersen) || ppnPersen < 0 || ppnPersen > 100) {
+      return { ok: false, error: `Baris ${no}: PPN harus antara 0% sampai 100%.` };
+    }
+
+    const hargaBeliBersih = Math.round(hargaDistributor * (1 - diskonPersen / 100) * (1 + ppnPersen / 100));
+    const subtotal = hargaBeliBersih * jumlah;
+    if (!Number.isSafeInteger(hargaBeliBersih) || !Number.isSafeInteger(subtotal) || subtotal > MAX_INT) {
+      return { ok: false, error: `Baris ${no}: nominal melebihi batas yang didukung.` };
+    }
+
+    parsedItems.push({ obatId, kodeBatch, kedaluwarsa, jumlah, hargaDistributor, diskonPersen, ppnPersen, hargaBeliBersih, subtotal });
+  }
+
+  const totalFaktur = parsedItems.reduce((a, b) => a + b.subtotal, 0);
+  if (!Number.isSafeInteger(totalFaktur) || totalFaktur > MAX_INT) {
+    return { ok: false, error: "Total faktur melebihi batas nominal yang didukung." };
+  }
+
+  try {
+    await db.$transaction(async (tx) => {
+      const supplier = await tx.supplier.findUnique({ where: { id: supplierId }, select: { id: true } });
+      if (!supplier) throw new Error("Supplier tidak ditemukan.");
+
+      if (pemesananId) {
+        const pesanan = await tx.pemesanan.findUnique({ where: { id: pemesananId } });
+        if (!pesanan) throw new Error("Nomor pesanan tidak ditemukan.");
+        if (pesanan.status !== "Menunggu") throw new Error(`Pesanan ${pesanan.nomor} sudah berstatus ${pesanan.status}.`);
+      }
+
+      const { penandaTanggal } = rentangWaktuHariJakartaUtc();
+      const yyyy = String(penandaTanggal.getUTCFullYear());
+      const mm = String(penandaTanggal.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(penandaTanggal.getUTCDate()).padStart(2, "0");
+      const kodePembelian = `PO-${dd}${mm}${yyyy.slice(-2)}-${randomUUID().slice(0, 6).toUpperCase()}`;
+
+      const pembelian = await tx.pembelian.create({
+        data: {
+          kode: kodePembelian,
+          jenis,
+          pemesananId,
+          supplierId,
+          nomorInvoice: invoice,
+          total: totalFaktur,
+          terbayar: jenis === "Beli putus" ? totalFaktur : 0,
+          status: jenis === "Beli putus" ? "Lunas" : "Belum Lunas",
+          pembuatId: sesi.id,
+        },
+      });
+
+      for (const item of parsedItems) {
+        const obat = await tx.obat.findUnique({ where: { id: item.obatId }, select: { id: true, nama: true } });
+        if (!obat) throw new Error("Salah satu obat tidak ditemukan.");
+
+        const lama = await tx.batch.findUnique({ where: { obatId_kodeBatch: { obatId: item.obatId, kodeBatch: item.kodeBatch } } });
+        if (lama && lama.kedaluwarsa.getTime() !== item.kedaluwarsa.getTime()) {
+          throw new Error(`Kode batch ${item.kodeBatch} untuk ${obat.nama} sudah tercatat dengan tanggal kedaluwarsa berbeda.`);
+        }
+
+        const batch = await tx.batch.upsert({
+          where: { obatId_kodeBatch: { obatId: item.obatId, kodeBatch: item.kodeBatch } },
+          update: {
+            stok: { increment: item.jumlah },
+            supplierId,
+            jenis,
+            hargaBeli: item.hargaBeliBersih,
+          },
+          create: {
+            obatId: item.obatId,
+            kodeBatch: item.kodeBatch,
+            kedaluwarsa: item.kedaluwarsa,
+            stok: item.jumlah,
+            supplierId,
+            jenis,
+            hargaBeli: item.hargaBeliBersih,
+          },
+        });
+
+        // Perbarui otomatis "Harga beli" di Data Master › Obat dengan harga beli bersih terbaru
+        if (item.hargaBeliBersih > 0) {
+          await tx.obat.update({
+            where: { id: item.obatId },
+            data: { hargaBeli: item.hargaBeliBersih },
+          });
+        }
+
+        await tx.pembelianItem.create({
+          data: {
+            pembelianId: pembelian.id,
+            obatId: item.obatId,
+            batchId: batch.id,
+            jumlah: item.jumlah,
+            hargaDistributor: item.hargaDistributor,
+            diskonPersen: item.diskonPersen,
+            ppnPersen: item.ppnPersen,
+            hargaBeli: item.hargaBeliBersih,
+            subtotal: item.subtotal,
+          },
+        });
+
+        await tx.mutasi.create({
+          data: {
+            batchId: batch.id,
+            jenis: "Pembelian",
+            jumlah: item.jumlah,
+            referensi: invoice,
+            catatan: jenis === "Konsinyasi" ? "Stok masuk konsinyasi" : null,
+            petugasId: sesi.id,
+          },
+        });
+      }
+
+      if (pemesananId) {
+        await tx.pemesanan.update({ where: { id: pemesananId }, data: { status: "Diterima" } });
+      }
+    }, { maxWait: 10_000, timeout: 25_000 });
+
+    revalidatePath("/", "layout");
+    return {
+      ok: true,
+      pesan: `Stok masuk (${jenis}) untuk ${parsedItems.length} item obat berhasil disimpan (Faktur: ${invoice}).`,
+    };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "Gagal menyimpan stok masuk." };
+  }
 }
 
 /** Penyesuaian stok fisik dan pencatatan selisih dilakukan dalam satu transaksi. */
@@ -104,7 +277,7 @@ export async function sesuaikan(fd: FormData) {
   if (!Number.isSafeInteger(batchId) || batchId <= 0) {
     ke("penyesuaian", { galat: "Pilih obat dan batch terlebih dahulu." });
   }
-  if (!Number.isSafeInteger(fisik) || fisik < 0 || fisik > 2_147_483_647) {
+  if (!Number.isSafeInteger(fisik) || fisik < 0 || fisik > MAX_INT) {
     ke("penyesuaian", { galat: "Stok fisik harus berupa angka bulat 0 atau lebih." });
   }
   if (!alasan || !catatan) {
@@ -133,8 +306,9 @@ export async function sesuaikan(fd: FormData) {
         throw new Error("Stok batch berubah saat penyesuaian. Muat ulang halaman lalu coba lagi.");
       }
 
+      const jenisMutasi = alasan === "Retur konsinyasi" && fisik < batch.stok ? "Retur" : "Penyesuaian";
       await tx.mutasi.create({
-        data: { batchId, jenis: "Penyesuaian", jumlah: fisik - batch.stok, referensi: alasan, catatan, petugasId: sesi.id },
+        data: { batchId, jenis: jenisMutasi, jumlah: fisik - batch.stok, referensi: alasan, catatan, petugasId: sesi.id },
       });
 
       infoBatch = `${batch.obat.nama} (${batch.kodeBatch}) diperbarui dari ${batch.stok} menjadi ${fisik}`;

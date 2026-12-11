@@ -5,23 +5,33 @@ import { rupiah } from "@/lib/format";
 import { KATEGORI, SATUAN, PERAN, SANDI_MIN } from "@/lib/master";
 import Tab from "@/components/Tab";
 import Lencana from "@/components/Lencana";
-import { simpanObat, hapusObat, simpanSupplier, hapusSupplier, simpanPengguna, aturUlangSandi } from "./actions";
+import {
+  simpanObat, hapusObat,
+  simpanSupplier, hapusSupplier,
+  simpanPabrik, hapusPabrik,
+  simpanPengguna, aktifkanPengguna, aturUlangSandi,
+} from "./actions";
 
 export const dynamic = "force-dynamic";
-const TABS = [{ k: "obat", label: "Obat" }, { k: "supplier", label: "Supplier" }, { k: "pengguna", label: "Pengguna" }];
+const TABS = [
+  { k: "obat", label: "Obat" },
+  { k: "supplier", label: "Supplier" },
+  { k: "pabrik", label: "Pabrik" },
+  { k: "pengguna", label: "Pengguna" },
+];
 const L = "font-semibold text-[13px]";
 
 type Q = { tab?: string; edit?: string; ok?: string; galat?: string };
 
 export default async function DataMaster({ searchParams }: { searchParams: Q }) {
-  const s = await wajibLogin(true); // khusus Admin, termasuk jika alamatnya diketik langsung
+  const s = await wajibLogin(true);
   const tab = TABS.some((t) => t.k === searchParams.tab) ? searchParams.tab! : "obat";
   const edit = Number(searchParams.edit) || 0;
 
   return (
     <div className="max-w-[1200px] mx-auto">
       <h1 className="text-[26px] font-extrabold">Data master</h1>
-      <p className="text-slate-500 mb-5">Kelola daftar obat, supplier, dan akun pengguna.</p>
+      <p className="text-slate-500 mb-5">Kelola daftar obat, supplier, pabrik, dan akun pengguna.</p>
       <Tab tabs={TABS} aktif={tab} dasar="/data-master" />
 
       {searchParams.ok && <p className="mb-4 text-[13px] text-sukses bg-green-50 border border-green-200 rounded-kontrol px-3 py-2">{searchParams.ok}</p>}
@@ -29,6 +39,7 @@ export default async function DataMaster({ searchParams }: { searchParams: Q }) 
 
       {tab === "obat" && <Obat edit={edit} />}
       {tab === "supplier" && <Supplier edit={edit} />}
+      {tab === "pabrik" && <Pabrik edit={edit} />}
       {tab === "pengguna" && <Pengguna edit={edit} saya={s.id} />}
     </div>
   );
@@ -39,21 +50,25 @@ const Batal = ({ tab }: { tab: string }) => (
 );
 
 async function Obat({ edit }: { edit: number }) {
-  const obat = await db.obat.findMany({ orderBy: { kode: "asc" }, include: { _count: { select: { batch: true, item: true } } } });
+  const [obat, pabrik] = await Promise.all([
+    db.obat.findMany({ orderBy: { kode: "asc" }, include: { pabrik: true, _count: { select: { batch: true, item: true } } } }),
+    db.pabrik.findMany({ orderBy: { nama: "asc" } }),
+  ]);
   const o = obat.find((x) => x.id === edit);
   return (
     <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
       <div className="kartu p-5 overflow-x-auto">
         <table className="tabel">
-          <thead><tr><th>Kode / nama</th><th>Kategori</th><th>Satuan</th><th>Harga beli</th><th>Harga jual</th><th>Stok min.</th><th></th></tr></thead>
+          <thead><tr><th>Kode / nama</th><th>Kategori</th><th>Pabrik</th><th>Satuan</th><th>Harga beli</th><th>Harga jual</th><th>Stok min.</th><th></th></tr></thead>
           <tbody>
-            {obat.length === 0 && <tr><td colSpan={7} className="text-slate-500">Belum ada obat. Tambahkan obat pertama lewat formulir di samping.</td></tr>}
+            {obat.length === 0 && <tr><td colSpan={8} className="text-slate-500">Belum ada obat. Tambahkan obat pertama lewat formulir di samping.</td></tr>}
             {obat.map((x) => {
               const terpakai = x._count.batch > 0 || x._count.item > 0;
               return (
                 <tr key={x.id} className={x.id === edit ? "bg-lembut/40" : ""}>
                   <td><b>{x.nama}</b><br /><span className="text-[12px] text-slate-500">{x.kode}</span></td>
                   <td><Lencana label={x.kategori} kelas="bg-slate-100 text-slate-600" /></td>
+                  <td>{x.pabrik?.nama ?? <span className="text-slate-400">—</span>}</td>
                   <td>{x.satuan}</td><td>{rupiah(x.hargaBeli)}</td><td className="text-utama font-semibold">{rupiah(x.hargaJual)}</td><td>{x.minimum}</td>
                   <td className="whitespace-nowrap text-right">
                     <Link href={`/data-master?tab=obat&edit=${x.id}`} className="text-[12px] font-bold text-utama">Ubah</Link>
@@ -77,6 +92,13 @@ async function Obat({ edit }: { edit: number }) {
         <div><label className={L}>Nama obat</label><input name="nama" required defaultValue={o?.nama ?? ""} className="input mt-1" placeholder="Ibuprofen 400 mg" /></div>
         <div><label className={L}>Kategori</label>
           <select name="kategori" defaultValue={o?.kategori ?? KATEGORI[0]} className="input mt-1">{KATEGORI.map((k) => <option key={k}>{k}</option>)}</select></div>
+        <div><label className={L}>Pabrik</label>
+          <select name="pabrikId" defaultValue={o?.pabrikId ? String(o.pabrikId) : ""} className="input mt-1">
+            <option value="">— Pilih pabrik —</option>
+            {pabrik.map((p) => <option key={p.id} value={p.id}>{p.nama}</option>)}
+          </select>
+          {pabrik.length === 0 && <p className="mt-1 text-[11px] text-slate-500">Belum ada pabrik. Tambahkan dulu di tab Pabrik.</p>}
+        </div>
         <div><label className={L}>Satuan</label>
           <input name="satuan" required list="daftar-satuan" defaultValue={o?.satuan ?? ""} className="input mt-1" placeholder="Strip" />
           <datalist id="daftar-satuan">{SATUAN.map((x) => <option key={x} value={x} />)}</datalist></div>
@@ -93,22 +115,68 @@ async function Obat({ edit }: { edit: number }) {
 }
 
 async function Supplier({ edit }: { edit: number }) {
-  const sup = await db.supplier.findMany({ orderBy: { nama: "asc" }, include: { _count: { select: { batch: true } } } });
+  const sup = await db.supplier.findMany({ orderBy: { nama: "asc" }, include: { _count: { select: { batch: true, pembelian: true, pemesanan: true } } } });
   const s = sup.find((x) => x.id === edit);
   return (
     <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
       <div className="kartu p-5 overflow-x-auto">
         <table className="tabel">
-          <thead><tr><th>Nama supplier</th><th>Batch tercatat</th><th></th></tr></thead>
+          <thead><tr><th>Nama supplier</th><th>Alamat</th><th>No. telepon</th><th>Batch</th><th></th></tr></thead>
           <tbody>
-            {sup.length === 0 && <tr><td colSpan={3} className="text-slate-500">Belum ada supplier. Tambahkan lewat formulir di samping.</td></tr>}
-            {sup.map((x) => (
+            {sup.length === 0 && <tr><td colSpan={5} className="text-slate-500">Belum ada supplier. Tambahkan lewat formulir di samping.</td></tr>}
+            {sup.map((x) => {
+              const terpakai = x._count.batch > 0 || x._count.pembelian > 0 || x._count.pemesanan > 0;
+              return (
+                <tr key={x.id} className={x.id === edit ? "bg-lembut/40" : ""}>
+                  <td><b>{x.nama}</b></td>
+                  <td className="text-[13px] text-slate-600 max-w-[260px]">{x.alamat || <span className="text-slate-400">—</span>}</td>
+                  <td className="text-[13px] whitespace-nowrap">{x.telepon || <span className="text-slate-400">—</span>}</td>
+                  <td>{x._count.batch}</td>
+                  <td className="whitespace-nowrap text-right">
+                    <Link href={`/data-master?tab=supplier&edit=${x.id}`} className="text-[12px] font-bold text-utama">Ubah</Link>
+                    {!terpakai && (
+                      <form action={hapusSupplier} className="inline"><input type="hidden" name="id" value={x.id} />
+                        <button className="ml-3 text-[12px] font-bold text-error">Hapus</button></form>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <p className="mt-3 text-[12px] text-slate-500">Supplier yang masih tercatat pada batch atau pesanan tidak bisa dihapus.</p>
+      </div>
+
+      <form key={s?.id ?? "baru"} action={simpanSupplier} className="kartu p-5 grid gap-3">
+        <h2 className="font-bold">{s ? `Ubah ${s.nama}` : "Tambah supplier"}</h2>
+        {s && <input type="hidden" name="id" value={s.id} />}
+        <div><label className={L}>Nama supplier</label><input name="nama" required defaultValue={s?.nama ?? ""} className="input mt-1" placeholder="PT Contoh Farma" /></div>
+        <div><label className={L}>No. telepon</label><input name="telepon" defaultValue={s?.telepon ?? ""} className="input mt-1" placeholder="0812-3456-7890" /></div>
+        <div><label className={L}>Alamat</label><textarea name="alamat" rows={3} defaultValue={s?.alamat ?? ""} className="input mt-1 !h-auto py-2" placeholder="Jl. Jenderal Sudirman No. 10, Purwokerto" /></div>
+        <div className="flex gap-2"><button className="btn-utama flex-1">{s ? "Simpan perubahan" : "Tambah supplier"}</button>{s && <Batal tab="supplier" />}</div>
+      </form>
+    </div>
+  );
+}
+
+async function Pabrik({ edit }: { edit: number }) {
+  const pabrik = await db.pabrik.findMany({ orderBy: { nama: "asc" }, include: { _count: { select: { obat: true } } } });
+  const p = pabrik.find((x) => x.id === edit);
+  return (
+    <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
+      <div className="kartu p-5 overflow-x-auto">
+        <table className="tabel">
+          <thead><tr><th>Nama pabrik</th><th>Obat tercatat</th><th></th></tr></thead>
+          <tbody>
+            {pabrik.length === 0 && <tr><td colSpan={3} className="text-slate-500">Belum ada pabrik. Tambahkan pabrik pertama lewat formulir di samping.</td></tr>}
+            {pabrik.map((x) => (
               <tr key={x.id} className={x.id === edit ? "bg-lembut/40" : ""}>
-                <td><b>{x.nama}</b></td><td>{x._count.batch}</td>
+                <td><b>{x.nama}</b></td>
+                <td>{x._count.obat}</td>
                 <td className="whitespace-nowrap text-right">
-                  <Link href={`/data-master?tab=supplier&edit=${x.id}`} className="text-[12px] font-bold text-utama">Ubah</Link>
-                  {x._count.batch === 0 && (
-                    <form action={hapusSupplier} className="inline"><input type="hidden" name="id" value={x.id} />
+                  <Link href={`/data-master?tab=pabrik&edit=${x.id}`} className="text-[12px] font-bold text-utama">Ubah</Link>
+                  {x._count.obat === 0 && (
+                    <form action={hapusPabrik} className="inline"><input type="hidden" name="id" value={x.id} />
                       <button className="ml-3 text-[12px] font-bold text-error">Hapus</button></form>
                   )}
                 </td>
@@ -116,21 +184,21 @@ async function Supplier({ edit }: { edit: number }) {
             ))}
           </tbody>
         </table>
-        <p className="mt-3 text-[12px] text-slate-500">Supplier yang masih tercatat pada batch tidak bisa dihapus.</p>
+        <p className="mt-3 text-[12px] text-slate-500">Pabrik yang masih dipakai oleh data obat tidak bisa dihapus.</p>
       </div>
 
-      <form key={s?.id ?? "baru"} action={simpanSupplier} className="kartu p-5 grid gap-3">
-        <h2 className="font-bold">{s ? `Ubah ${s.nama}` : "Tambah supplier"}</h2>
-        {s && <input type="hidden" name="id" value={s.id} />}
-        <div><label className={L}>Nama supplier</label><input name="nama" required defaultValue={s?.nama ?? ""} className="input mt-1" placeholder="PT Contoh Farma" /></div>
-        <div className="flex gap-2"><button className="btn-utama flex-1">{s ? "Simpan perubahan" : "Tambah supplier"}</button>{s && <Batal tab="supplier" />}</div>
+      <form key={p?.id ?? "baru"} action={simpanPabrik} className="kartu p-5 grid gap-3">
+        <h2 className="font-bold">{p ? `Ubah ${p.nama}` : "Tambah pabrik"}</h2>
+        {p && <input type="hidden" name="id" value={p.id} />}
+        <div><label className={L}>Nama pabrik</label><input name="nama" required defaultValue={p?.nama ?? ""} className="input mt-1" placeholder="PT Kalbe Farma" /></div>
+        <div className="flex gap-2"><button className="btn-utama flex-1">{p ? "Simpan perubahan" : "Tambah pabrik"}</button>{p && <Batal tab="pabrik" />}</div>
       </form>
     </div>
   );
 }
 
 async function Pengguna({ edit, saya }: { edit: number; saya: number }) {
-  const user = await db.pengguna.findMany({ orderBy: [{ aktif: "desc" }, { nama: "asc" }] });
+  const user = await db.pengguna.findMany({ orderBy: [{ menunggu: "desc" }, { aktif: "desc" }, { nama: "asc" }] });
   const u = user.find((x) => x.id === edit);
   return (
     <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
@@ -138,17 +206,33 @@ async function Pengguna({ edit, saya }: { edit: number; saya: number }) {
         <table className="tabel">
           <thead><tr><th>Nama / email</th><th>Peran</th><th>Status</th><th></th></tr></thead>
           <tbody>
-            {user.map((x) => (
-              <tr key={x.id} className={x.id === edit ? "bg-lembut/40" : ""}>
-                <td><b>{x.nama}</b>{x.id === saya && <span className="ml-2 text-[11px] text-slate-500">(Anda)</span>}<br /><span className="text-[12px] text-slate-500">{x.email}</span></td>
-                <td>{x.peran}</td>
-                <td><Lencana label={x.aktif ? "Aktif" : "Nonaktif"} kelas={x.aktif ? "bg-green-50 text-sukses" : "bg-slate-100 text-slate-600"} /></td>
-                <td className="text-right"><Link href={`/data-master?tab=pengguna&edit=${x.id}`} className="text-[12px] font-bold text-utama">Ubah</Link></td>
-              </tr>
-            ))}
+            {user.map((x) => {
+              const statusLabel = !x.aktif && x.menunggu ? "Menunggu" : x.aktif ? "Aktif" : "Nonaktif";
+              const statusKelas = !x.aktif && x.menunggu
+                ? "bg-amber-50 text-amber-700"
+                : x.aktif
+                  ? "bg-green-50 text-sukses"
+                  : "bg-slate-100 text-slate-600";
+              return (
+                <tr key={x.id} className={x.id === edit ? "bg-lembut/40" : ""}>
+                  <td><b>{x.nama}</b>{x.id === saya && <span className="ml-2 text-[11px] text-slate-500">(Anda)</span>}<br /><span className="text-[12px] text-slate-500">{x.email}</span></td>
+                  <td>{x.peran}</td>
+                  <td><Lencana label={statusLabel} kelas={statusKelas} /></td>
+                  <td className="text-right whitespace-nowrap">
+                    {!x.aktif && x.menunggu && (
+                      <form action={aktifkanPengguna} className="inline">
+                        <input type="hidden" name="id" value={x.id} />
+                        <button className="mr-3 text-[12px] font-bold text-sukses">Aktifkan</button>
+                      </form>
+                    )}
+                    <Link href={`/data-master?tab=pengguna&edit=${x.id}`} className="text-[12px] font-bold text-utama">Ubah</Link>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
-        <p className="mt-3 text-[12px] text-slate-500">Akun tidak dihapus agar riwayat transaksi dan mutasi stok tetap menunjukkan siapa petugasnya. Nonaktifkan akun yang tidak dipakai lagi; akses langsung tertutup.</p>
+        <p className="mt-3 text-[12px] text-slate-500">Pendaftar baru dari halaman Daftar masuk dengan status <b>Menunggu</b> hingga diaktifkan oleh Admin. Akun tidak dihapus agar riwayat transaksi dan mutasi tetap utuh.</p>
       </div>
 
       <div className="grid gap-5">

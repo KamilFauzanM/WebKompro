@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
-import { Mail, EyeOff, KeyRound, ArrowRight, Info } from "lucide-react";
+import Link from "next/link";
+import { Mail, EyeOff, KeyRound, ArrowRight } from "lucide-react";
 import { masuk } from "./actions";
 
 export default function Login() {
@@ -11,7 +12,7 @@ export default function Login() {
         action={async (fd) => { const r = await masuk(fd); if (r?.error) setError(r.error); }}>
         <div className="grid place-items-center w-14 h-14 rounded-2xl bg-lembut text-utama"><KeyRound size={24} /></div>
         <h1 className="mt-5 text-[32px] font-extrabold">Selamat datang kembali</h1>
-        <p className="mt-2 text-slate-500">Masuk ke SIAPOTEK untuk memulai pelayanan di Apotek Sehat Sentosa.</p>
+        <p className="mt-2 text-slate-500">Masuk ke SIAPOTEK untuk memulai pelayanan apotek.</p>
 
         <label className="block mt-8 font-semibold" htmlFor="email">Email</label>
         <div className="relative mt-2">
@@ -28,10 +29,12 @@ export default function Login() {
         {error && <p className="mt-3 text-[12px] text-error border border-error rounded-kontrol px-3 py-2">{error}</p>}
 
         <button className="btn-utama w-full mt-5"><ArrowRight size={16} />Masuk ke SIAPOTEK</button>
-        <div className="mt-6 flex gap-3 p-4 rounded-kontrol bg-slate-100 text-[13px] text-slate-600">
-          <Info size={16} className="shrink-0 mt-0.5" />
-          Belum memiliki akun? Hubungi Admin apotek untuk mendapatkan akses.
-        </div>
+        <p className="mt-6 text-center text-[13px] text-slate-600">
+          Belum memiliki akun?{" "}
+          <Link href="/daftar" className="font-bold text-utama hover:underline">
+            Daftar
+          </Link>
+        </p>
       </form>
     </main>
   );

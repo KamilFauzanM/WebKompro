@@ -7,7 +7,12 @@ export const dynamic = "force-dynamic";
 export default async function Laporan({ searchParams }: { searchParams: { tab?: string } }) {
   const s = await wajibLogin();
   const admin = s.peran === "Admin";
-  const tabs = [{ k: "stok", label: "Stok Saat Ini" }, { k: "mutasi", label: "Mutasi Stok" }, ...(admin ? [{ k: "omset", label: "Rekap Omset" }] : [])];
+  const tabs = [
+    { k: "stok", label: "Stok Saat Ini" },
+    { k: "mutasi", label: "Mutasi Stok" },
+    { k: "konsinyasi", label: "Konsinyasi" },
+    ...(admin ? [{ k: "omset", label: "Rekap Omset" }] : []),
+  ];
   // Staf tidak boleh membuka Rekap Omset, walau mengetik alamatnya langsung.
   const tab = tabs.some((t) => t.k === searchParams.tab) ? searchParams.tab! : "stok";
 
@@ -18,6 +23,7 @@ export default async function Laporan({ searchParams }: { searchParams: { tab?: 
       <Tab tabs={tabs} aktif={tab} dasar="/laporan" />
       {tab === "stok" && <StokSaatIni />}
       {tab === "mutasi" && <Mutasi />}
+      {tab === "konsinyasi" && <Konsinyasi />}
       {tab === "omset" && admin && <Omset />}
     </div>
   );
@@ -65,6 +71,100 @@ async function Mutasi() {
         ))}</tbody>
       </table>
     </div>
+  );
+}
+
+async function Konsinyasi() {
+  const batches = await db.batch.findMany({
+    where: { jenis: "Konsinyasi" },
+    include: {
+      obat: true,
+      supplier: true,
+      item: { select: { jumlah: true, hargaPokok: true } },
+      mutasi: { where: { OR: [{ jenis: "Retur" }, { referensi: "Retur konsinyasi" }] }, select: { jumlah: true } },
+    },
+    orderBy: [{ supplier: { nama: "asc" } }, { obat: { nama: "asc" } }],
+  });
+
+  const rows = batches.map((b) => {
+    const hargaUnit = b.hargaBeli ?? b.obat.hargaBeli;
+    const terjual = b.item.reduce((sum, it) => sum + it.jumlah, 0);
+    const harusDibayar = b.item.reduce((sum, it) => sum + it.jumlah * (it.hargaPokok ?? hargaUnit), 0);
+    const diretur = b.mutasi.reduce((sum, m) => sum + (m.jumlah < 0 ? -m.jumlah : 0), 0);
+    return {
+      id: b.id,
+      obatNama: b.obat.nama,
+      kodeBatch: b.kodeBatch,
+      satuan: b.obat.satuan.toLowerCase(),
+      supplier: b.supplier?.nama ?? "—",
+      sisa: b.stok,
+      terjual,
+      harusDibayar,
+      diretur,
+    };
+  });
+
+  const totalTerjual = rows.reduce((a, r) => a + r.terjual, 0);
+  const totalBayar = rows.reduce((a, r) => a + r.harusDibayar, 0);
+  const totalRetur = rows.reduce((a, r) => a + r.diretur, 0);
+
+  return (
+    <>
+      <div className="grid sm:grid-cols-3 gap-4 mb-4">
+        {[
+          ["Barang titipan terjual", `${totalTerjual.toLocaleString("id-ID")} unit`],
+          ["Harus dibayar ke supplier", rupiah(totalBayar)],
+          ["Barang titipan diretur", `${totalRetur.toLocaleString("id-ID")} unit`],
+        ].map(([j, n]) => (
+          <div key={j} className="kartu p-5">
+            <p className="text-slate-500 text-[13px]">{j}</p>
+            <p className="mt-2 text-[26px] font-extrabold">{n}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="kartu p-5 overflow-x-auto">
+        <h2 className="font-bold">Laporan Barang Konsinyasi (Titipan)</h2>
+        <p className="text-[12px] text-slate-500 mb-3">
+          Menampilkan barang titipan yang sudah terjual, kewajiban bayar ke supplier, dan barang yang diretur.
+        </p>
+        <table className="tabel">
+          <thead>
+            <tr>
+              <th>Obat / batch</th>
+              <th>Supplier</th>
+              <th>Sisa titipan</th>
+              <th>Terjual</th>
+              <th>Harus dibayar</th>
+              <th>Diretur</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={6} className="text-slate-500">
+                  Belum ada stok konsinyasi. Input barang titipan lewat Stok › Stok Masuk (pilih Jenis: Konsinyasi).
+                </td>
+              </tr>
+            )}
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  <b>{r.obatNama}</b>
+                  <br />
+                  <span className="text-[12px] text-slate-500">{r.kodeBatch}</span>
+                </td>
+                <td>{r.supplier}</td>
+                <td>{r.sisa} {r.satuan}</td>
+                <td><b>{r.terjual}</b> {r.satuan}</td>
+                <td className="text-utama font-semibold">{rupiah(r.harusDibayar)}</td>
+                <td>{r.diretur > 0 ? `${r.diretur} ${r.satuan}` : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 

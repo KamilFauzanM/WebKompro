@@ -6,25 +6,32 @@ import { db } from "@/lib/db";
 import { wajibLogin } from "@/lib/auth";
 import { awalHariJakartaUtc, rentangWaktuHariJakartaUtc } from "@/lib/tanggal";
 
-type ItemInput = { obatId: number; jumlah: number };
+type ItemInput = { obatId: number; jumlah: number; diskonItem?: number };
 type Input = { items: ItemInput[]; diskon: number; metode: string; tunai: number };
 type Hasil = { error: string } | { kode: string; kembalian: number };
 
 const METODE_PEMBAYARAN = ["Tunai", "QRIS", "Debit"] as const;
 
-function validasiDanGabungkanItems(items: unknown): ItemInput[] | null {
+function validasiDanGabungkanItems(items: unknown): { obatId: number; jumlah: number; diskonItem: number }[] | null {
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) return null;
-  const jumlahPerObat = new Map<number, number>();
+  const perObat = new Map<number, { jumlah: number; diskonItem: number }>();
   for (const item of items) {
     if (!item || typeof item !== "object") return null;
     const obatId = Number((item as ItemInput).obatId);
     const jumlah = Number((item as ItemInput).jumlah);
-    if (!Number.isSafeInteger(obatId) || obatId <= 0 || !Number.isSafeInteger(jumlah) || jumlah <= 0) return null;
-    const total = (jumlahPerObat.get(obatId) ?? 0) + jumlah;
-    if (!Number.isSafeInteger(total)) return null;
-    jumlahPerObat.set(obatId, total);
+    const diskonItem = Number((item as ItemInput).diskonItem ?? 0);
+    if (
+      !Number.isSafeInteger(obatId) || obatId <= 0 ||
+      !Number.isSafeInteger(jumlah) || jumlah <= 0 ||
+      !Number.isSafeInteger(diskonItem) || diskonItem < 0
+    ) return null;
+    const prev = perObat.get(obatId) ?? { jumlah: 0, diskonItem: 0 };
+    const totalJumlah = prev.jumlah + jumlah;
+    const totalDiskon = prev.diskonItem + diskonItem;
+    if (!Number.isSafeInteger(totalJumlah) || !Number.isSafeInteger(totalDiskon)) return null;
+    perObat.set(obatId, { jumlah: totalJumlah, diskonItem: totalDiskon });
   }
-  return Array.from(jumlahPerObat, ([obatId, jumlah]) => ({ obatId, jumlah }));
+  return Array.from(perObat, ([obatId, v]) => ({ obatId, jumlah: v.jumlah, diskonItem: v.diskonItem }));
 }
 
 /**
@@ -36,21 +43,27 @@ export async function bayar(input: Input): Promise<Hasil> {
   if (!input || typeof input !== "object") return { error: "Data transaksi tidak valid." };
 
   const items = validasiDanGabungkanItems(input.items);
-  if (!items) return { error: "Keranjang kosong atau berisi jumlah obat yang tidak valid." };
+  if (!items) return { error: "Keranjang kosong atau berisi jumlah/diskon obat yang tidak valid." };
   if (!Number.isSafeInteger(input.diskon) || input.diskon < 0) return { error: "Diskon harus berupa angka bulat dan tidak boleh negatif." };
   if (!Number.isSafeInteger(input.tunai) || input.tunai < 0 || input.tunai > 2_147_483_647) return { error: "Jumlah pembayaran tidak valid." };
   if (!(METODE_PEMBAYARAN as readonly string[]).includes(input.metode)) return { error: "Metode pembayaran tidak dikenal." };
 
   try {
     const hasil = await db.$transaction(async (tx) => {
-      const baris: { obatId: number; batchId: number; jumlah: number; harga: number; hargaPokok: number | null }[] = [];
-      let subtotal = 0;
+      const baris: { obatId: number; batchId: number; jumlah: number; harga: number; diskon: number; hargaPokok: number | null }[] = [];
+      let subtotalKotor = 0;
+      let totalDiskonItem = 0;
       const awalHari = awalHariJakartaUtc();
 
       for (const item of items) {
         const obat = await tx.obat.findUnique({ where: { id: item.obatId } });
         if (!obat || !Number.isSafeInteger(obat.hargaJual) || obat.hargaJual <= 0) {
           throw new Error("Data obat tidak valid atau harga jual belum benar.");
+        }
+
+        const subtotalBaris = obat.hargaJual * item.jumlah;
+        if (item.diskonItem > subtotalBaris) {
+          throw new Error(`Diskon item untuk ${obat.nama} melebihi subtotal item.`);
         }
 
         // Tanggal kedaluwarsa hari ini tetap layak jual sampai akhir hari WIB.
@@ -62,12 +75,12 @@ export async function bayar(input: Input): Promise<Hasil> {
         if (tersedia < item.jumlah) throw new Error(`Stok ${obat.nama} tidak cukup. Tersedia ${tersedia}.`);
 
         let sisa = item.jumlah;
+        let diskonTersisa = item.diskonItem;
         for (const b of batch) {
           if (sisa <= 0) break;
           const ambil = Math.min(b.stok, sisa);
           if (ambil <= 0) continue;
 
-          // Predicate stok >= ambil mencegah stok negatif pada transaksi bersamaan.
           const perubahan = await tx.batch.updateMany({
             where: { id: b.id, stok: { gte: ambil } },
             data: { stok: { decrement: ambil } },
@@ -76,27 +89,35 @@ export async function bayar(input: Input): Promise<Hasil> {
             throw new Error(`Stok ${obat.nama} berubah saat transaksi. Muat ulang kasir lalu coba lagi.`);
           }
 
+          const diskonBaris = Math.min(diskonTersisa, obat.hargaJual * ambil);
+          diskonTersisa -= diskonBaris;
+
           baris.push({
             obatId: obat.id,
             batchId: b.id,
             jumlah: ambil,
             harga: obat.hargaJual,
+            diskon: diskonBaris,
             hargaPokok: b.hargaBeli,
           });
           sisa -= ambil;
         }
         if (sisa > 0) throw new Error(`Stok ${obat.nama} berubah saat transaksi. Muat ulang kasir lalu coba lagi.`);
 
-        subtotal += obat.hargaJual * item.jumlah;
-        if (!Number.isSafeInteger(subtotal) || subtotal > 2_147_483_647) {
+        subtotalKotor += subtotalBaris;
+        totalDiskonItem += item.diskonItem;
+        if (!Number.isSafeInteger(subtotalKotor) || subtotalKotor > 2_147_483_647) {
           throw new Error("Total transaksi melebihi batas nominal yang didukung.");
         }
       }
 
-      if (input.diskon > subtotal) throw new Error("Diskon tidak boleh melebihi subtotal transaksi.");
-      const total = subtotal - input.diskon;
+      const subtotalSetelahDiskonItem = subtotalKotor - totalDiskonItem;
+      if (input.diskon > subtotalSetelahDiskonItem) throw new Error("Diskon transaksi tidak boleh melebihi subtotal.");
+      const totalDiskon = totalDiskonItem + input.diskon;
+      const total = subtotalKotor - totalDiskon;
       if (input.metode === "Tunai" && input.tunai < total) throw new Error("Uang tunai kurang dari total transaksi.");
-      const { awal, akhir, penandaTanggal } = rentangWaktuHariJakartaUtc();
+
+      const { penandaTanggal } = rentangWaktuHariJakartaUtc();
       const yyyy = String(penandaTanggal.getUTCFullYear());
       const mm = String(penandaTanggal.getUTCMonth() + 1).padStart(2, "0");
       const dd = String(penandaTanggal.getUTCDate()).padStart(2, "0");
@@ -104,8 +125,6 @@ export async function bayar(input: Input): Promise<Hasil> {
       const dibayar = input.metode === "Tunai" ? input.tunai : total;
       const kembalian = input.metode === "Tunai" ? input.tunai - total : 0;
 
-      // Shift terhubung otomatis bila pengguna sudah membuka shift.
-      // Tetap nullable agar frontend kasir lama tetap berjalan selama modul shift diintegrasikan.
       const shift = await tx.shift.findFirst({ where: { penggunaId: sesi.id, kunciAktif: String(sesi.id), tutupPada: null } });
       if (process.env.SHIFT_WAJIB === "true" && !shift) {
         throw new Error("Buka shift terlebih dahulu sebelum melayani transaksi.");
@@ -116,7 +135,7 @@ export async function bayar(input: Input): Promise<Hasil> {
           kode,
           kasirId: sesi.id,
           shiftId: shift?.id ?? null,
-          diskon: input.diskon,
+          diskon: totalDiskon,
           total,
           metode: input.metode,
           dibayar,

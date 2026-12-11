@@ -15,6 +15,7 @@ model Pengguna {
   sandi                    String
   peran                    String               // Admin | Staf
   aktif                    Boolean              @default(true)
+  menunggu                 Boolean              @default(false)
   tokenVersion             Int                  @default(0)
   transaksi                Transaksi[]
   mutasi                   Mutasi[]
@@ -22,6 +23,13 @@ model Pengguna {
   pengeluaran              Pengeluaran[]        @relation("PetugasPengeluaran")
   pembelianDibuat          Pembelian[]          @relation("PembelianPembuat")
   pembayaranSupplierDibuat PembayaranSupplier[] @relation("PembayaranSupplierPembuat")
+  pemesananDibuat          Pemesanan[]          @relation("PemesananPembuat")
+}
+
+model Pabrik {
+  id   Int    @id @default(autoincrement())
+  nama String @unique
+  obat Obat[]
 }
 
 model Supplier {
@@ -33,23 +41,27 @@ model Supplier {
   catatan   String?
   batch     Batch[]
   pembelian Pembelian[]
+  pemesanan Pemesanan[]
 }
 
 model Obat {
-  id           Int             @id @default(autoincrement())
-  kode         String          @unique
-  nama         String
-  kategori     String
-  satuan       String
-  hargaBeli    Int
-  hargaJual    Int
-  minimum      Int
-  batch        Batch[]
-  item         ItemTransaksi[]
+  id            Int             @id @default(autoincrement())
+  kode          String          @unique
+  nama          String
+  kategori      String
+  pabrikId      Int?
+  pabrik        Pabrik?         @relation(fields: [pabrikId], references: [id], onDelete: SetNull)
+  satuan        String
+  hargaBeli     Int
+  hargaJual     Int
+  minimum       Int
+  batch         Batch[]
+  item          ItemTransaksi[]
   itemPembelian PembelianItem[]
 
   @@index([nama])
   @@index([kategori])
+  @@index([pabrikId])
 }
 
 model Batch {
@@ -61,6 +73,7 @@ model Batch {
   stok        Int
   // Harga beli unit persediaan batch. Nullable untuk data lama yang belum diketahui.
   hargaBeli   Int?
+  jenis       String          @default("Beli putus") // Beli putus | Konsinyasi
   supplierId  Int?
   supplier    Supplier?       @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   item        ItemTransaksi[]
@@ -103,6 +116,7 @@ model ItemTransaksi {
   batch       Batch     @relation(fields: [batchId], references: [id], onDelete: Restrict)
   jumlah      Int
   harga       Int
+  diskon      Int       @default(0)
   // Snapshot harga pokok per unit dari batch ketika transaksi terjadi.
   hargaPokok  Int?
 
@@ -153,9 +167,29 @@ model Shift {
   @@index([bukaPada])
 }
 
+model Pemesanan {
+  id         Int         @id @default(autoincrement())
+  nomor      String      @unique
+  supplierId Int
+  supplier   Supplier    @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  tanggal    DateTime    @default(now())
+  status     String      @default("Menunggu") // Menunggu | Diterima | Dibatalkan
+  catatan    String?
+  pembuatId  Int
+  pembuat    Pengguna    @relation("PemesananPembuat", fields: [pembuatId], references: [id], onDelete: Restrict)
+  pembelian  Pembelian[]
+  createdAt  DateTime    @default(now())
+
+  @@index([supplierId, status])
+  @@index([tanggal])
+}
+
 model Pembelian {
   id            Int                  @id @default(autoincrement())
   kode          String               @unique
+  jenis         String               @default("Beli putus") // Beli putus | Konsinyasi
+  pemesananId   Int?
+  pemesanan     Pemesanan?           @relation(fields: [pemesananId], references: [id], onDelete: SetNull)
   supplierId    Int
   supplier      Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   nomorInvoice  String?
@@ -184,9 +218,12 @@ model PembelianItem {
   obat        Obat      @relation(fields: [obatId], references: [id], onDelete: Restrict)
   batchId     Int
   batch       Batch     @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  jumlah      Int
-  hargaBeli   Int
-  subtotal    Int
+  jumlah           Int
+  hargaDistributor Int?
+  diskonPersen     Float     @default(0)
+  ppnPersen        Float     @default(0)
+  hargaBeli        Int
+  subtotal         Int
 
   @@index([pembelianId])
   @@index([obatId])
