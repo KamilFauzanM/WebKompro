@@ -1,11 +1,13 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { Mail, EyeOff, KeyRound, ArrowRight } from "lucide-react";
+import { Mail, Eye, EyeOff, KeyRound, ArrowRight } from "lucide-react";
 import { masuk } from "./actions";
 
 export default function Login() {
   const [error, setError] = useState("");
+  const [lihatSandi, setLihatSandi] = useState(false);
+
   return (
     <main className="min-h-screen grid place-items-center px-4">
       <form className="w-full max-w-[440px]"
@@ -22,8 +24,23 @@ export default function Login() {
 
         <label className="block mt-5 font-semibold" htmlFor="sandi">Kata sandi</label>
         <div className="relative mt-2">
-          <EyeOff size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input id="sandi" name="sandi" type="password" required placeholder="Masukkan kata sandi" className="input pl-10" />
+          <KeyRound size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input
+            id="sandi"
+            name="sandi"
+            type={lihatSandi ? "text" : "password"}
+            required
+            placeholder="Masukkan kata sandi"
+            className="input pl-10 pr-10"
+          />
+          <button
+            type="button"
+            onClick={() => setLihatSandi((v) => !v)}
+            aria-label={lihatSandi ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-utama"
+          >
+            {lihatSandi ? <EyeOff size={16} /> : <Eye size={16} />}
+          </button>
         </div>
 
         {error && <p className="mt-3 text-[12px] text-error border border-error rounded-kontrol px-3 py-2">{error}</p>}

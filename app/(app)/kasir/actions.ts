@@ -66,7 +66,6 @@ export async function bayar(input: Input): Promise<Hasil> {
           throw new Error(`Diskon item untuk ${obat.nama} melebihi subtotal item.`);
         }
 
-        // Tanggal kedaluwarsa hari ini tetap layak jual sampai akhir hari WIB.
         const batch = await tx.batch.findMany({
           where: { obatId: obat.id, stok: { gt: 0 }, kedaluwarsa: { gte: awalHari } },
           orderBy: [{ kedaluwarsa: "asc" }, { id: "asc" }],
@@ -157,5 +156,54 @@ export async function bayar(input: Input): Promise<Hasil> {
     return hasil;
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Transaksi gagal." };
+  }
+}
+
+/** Membatalkan transaksi penjualan (khusus Admin) dan mengembalikan stok batch otomatis. */
+export async function batalkanTransaksi(input: { transaksiId: number; alasan: string }): Promise<{ ok: true } | { error: string }> {
+  const sesi = await wajibLogin(true); // Khusus Admin
+  const transaksiId = Number(input.transaksiId);
+  const alasan = String(input.alasan || "").trim().slice(0, 300);
+
+  if (!Number.isSafeInteger(transaksiId) || transaksiId <= 0) return { error: "Transaksi tidak valid." };
+  if (!alasan) return { error: "Alasan pembatalan wajib diisi." };
+
+  try {
+    await db.$transaction(async (tx) => {
+      const trx = await tx.transaksi.findUnique({
+        where: { id: transaksiId },
+        include: { item: true },
+      });
+      if (!trx) throw new Error("Transaksi tidak ditemukan.");
+      if (trx.dibatalkan) throw new Error("Transaksi ini sudah pernah dibatalkan.");
+
+      const updated = await tx.transaksi.updateMany({
+        where: { id: transaksiId, dibatalkan: false },
+        data: { dibatalkan: true, alasanBatal: alasan, dibatalkanPada: new Date() },
+      });
+      if (updated.count !== 1) throw new Error("Transaksi sudah dibatalkan.");
+
+      for (const it of trx.item) {
+        await tx.batch.update({
+          where: { id: it.batchId },
+          data: { stok: { increment: it.jumlah } },
+        });
+        await tx.mutasi.create({
+          data: {
+            batchId: it.batchId,
+            jenis: "Retur",
+            jumlah: it.jumlah,
+            referensi: trx.kode,
+            catatan: `Batal transaksi: ${alasan}`,
+            petugasId: sesi.id,
+          },
+        });
+      }
+    }, { maxWait: 10_000, timeout: 20_000 });
+
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Gagal membatalkan transaksi." };
   }
 }

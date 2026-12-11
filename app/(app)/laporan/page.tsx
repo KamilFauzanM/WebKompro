@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { wajibLogin } from "@/lib/auth";
 import { rupiah, tanggal, tanggalWaktuJakarta } from "@/lib/format";
 import Tab from "@/components/Tab";
+import ExportExcelButton from "@/components/ExportExcelButton";
 
 export const dynamic = "force-dynamic";
 export default async function Laporan({ searchParams }: { searchParams: { tab?: string } }) {
@@ -13,7 +14,6 @@ export default async function Laporan({ searchParams }: { searchParams: { tab?: 
     { k: "konsinyasi", label: "Konsinyasi" },
     ...(admin ? [{ k: "omset", label: "Rekap Omset" }] : []),
   ];
-  // Staf tidak boleh membuka Rekap Omset, walau mengetik alamatnya langsung.
   const tab = tabs.some((t) => t.k === searchParams.tab) ? searchParams.tab! : "stok";
 
   return (
@@ -33,6 +33,18 @@ async function StokSaatIni() {
   const batch = await db.batch.findMany({ where: { stok: { gt: 0 } }, include: { obat: true }, orderBy: { obat: { nama: "asc" } } });
   const unit = batch.reduce((a, b) => a + b.stok, 0);
   const nilai = batch.reduce((a, b) => a + b.stok * (b.hargaBeli ?? b.obat.hargaBeli), 0);
+  const excelData = batch.map((b) => ({
+    Kode: b.obat.kode,
+    "Nama Obat": b.obat.nama,
+    Batch: b.kodeBatch,
+    Jenis: b.jenis,
+    Kedaluwarsa: tanggal(b.kedaluwarsa),
+    Stok: b.stok,
+    Satuan: b.obat.satuan,
+    "Harga Beli": b.hargaBeli ?? b.obat.hargaBeli,
+    "Nilai Stok": b.stok * (b.hargaBeli ?? b.obat.hargaBeli),
+  }));
+
   return (
     <>
       <div className="grid sm:grid-cols-3 gap-4 mb-4">
@@ -41,6 +53,10 @@ async function StokSaatIni() {
         ))}
       </div>
       <div className="kartu p-5 overflow-x-auto">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 className="font-bold">Stok Saat Ini</h2>
+          <ExportExcelButton data={excelData} namaFile="Laporan_Stok_Saat_Ini.xlsx" namaSheet="Stok Saat Ini" />
+        </div>
         <table className="tabel">
           <thead><tr><th>Nama / kode</th><th>Batch</th><th>Kedaluwarsa</th><th>Stok</th><th>Satuan</th><th>Harga beli</th><th>Nilai stok</th></tr></thead>
           <tbody>{batch.map((b) => (
@@ -55,11 +71,28 @@ async function StokSaatIni() {
 }
 
 async function Mutasi() {
-  const m = await db.mutasi.findMany({ include: { batch: { include: { obat: true } }, petugas: true }, orderBy: { waktu: "desc" }, take: 50 });
+  const m = await db.mutasi.findMany({ include: { batch: { include: { obat: true } }, petugas: true }, orderBy: { waktu: "desc" }, take: 100 });
+  const excelData = m.map((x) => ({
+    Waktu: x.waktu.toLocaleString("id-ID", { timeZone: "Asia/Jakarta", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }),
+    Referensi: x.referensi,
+    "Nama Obat": x.batch.obat.nama,
+    Batch: x.batch.kodeBatch,
+    Jenis: x.jenis,
+    Masuk: x.jumlah > 0 ? x.jumlah : 0,
+    Keluar: x.jumlah < 0 ? -x.jumlah : 0,
+    Petugas: x.petugas.nama,
+    Catatan: x.catatan ?? "",
+  }));
+
   return (
     <div className="kartu p-5 overflow-x-auto">
-      <h2 className="font-bold">Mutasi Stok</h2>
-      <p className="text-[12px] text-slate-500 mb-3">50 pergerakan stok terbaru. Setiap perubahan dapat ditelusuri.</p>
+      <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+        <div>
+          <h2 className="font-bold">Mutasi Stok</h2>
+          <p className="text-[12px] text-slate-500">100 pergerakan stok terbaru. Setiap perubahan dapat ditelusuri.</p>
+        </div>
+        <ExportExcelButton data={excelData} namaFile="Laporan_Mutasi_Stok.xlsx" namaSheet="Mutasi Stok" />
+      </div>
       <table className="tabel">
         <thead><tr><th>Waktu / referensi</th><th>Obat / batch</th><th>Jenis</th><th>Masuk</th><th>Keluar</th><th>Petugas</th></tr></thead>
         <tbody>{m.map((x) => (
@@ -80,7 +113,7 @@ async function Konsinyasi() {
     include: {
       obat: true,
       supplier: true,
-      item: { select: { jumlah: true, hargaPokok: true } },
+      item: { where: { transaksi: { dibatalkan: false } }, select: { jumlah: true, hargaPokok: true } },
       mutasi: { where: { OR: [{ jenis: "Retur" }, { referensi: "Retur konsinyasi" }] }, select: { jumlah: true } },
     },
     orderBy: [{ supplier: { nama: "asc" } }, { obat: { nama: "asc" } }],
@@ -108,6 +141,16 @@ async function Konsinyasi() {
   const totalBayar = rows.reduce((a, r) => a + r.harusDibayar, 0);
   const totalRetur = rows.reduce((a, r) => a + r.diretur, 0);
 
+  const excelData = rows.map((r) => ({
+    "Nama Obat": r.obatNama,
+    Batch: r.kodeBatch,
+    Supplier: r.supplier,
+    "Sisa Titipan": r.sisa,
+    Terjual: r.terjual,
+    "Harus Dibayar (Rp)": r.harusDibayar,
+    Diretur: r.diretur,
+  }));
+
   return (
     <>
       <div className="grid sm:grid-cols-3 gap-4 mb-4">
@@ -124,10 +167,15 @@ async function Konsinyasi() {
       </div>
 
       <div className="kartu p-5 overflow-x-auto">
-        <h2 className="font-bold">Laporan Barang Konsinyasi (Titipan)</h2>
-        <p className="text-[12px] text-slate-500 mb-3">
-          Menampilkan barang titipan yang sudah terjual, kewajiban bayar ke supplier, dan barang yang diretur.
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+          <div>
+            <h2 className="font-bold">Laporan Barang Konsinyasi (Titipan)</h2>
+            <p className="text-[12px] text-slate-500">
+              Menampilkan barang titipan yang sudah terjual, kewajiban bayar ke supplier, dan barang yang diretur.
+            </p>
+          </div>
+          <ExportExcelButton data={excelData} namaFile="Laporan_Konsinyasi.xlsx" namaSheet="Konsinyasi" />
+        </div>
         <table className="tabel">
           <thead>
             <tr>
@@ -169,7 +217,7 @@ async function Konsinyasi() {
 }
 
 async function Omset() {
-  const trx = await db.transaksi.findMany({ orderBy: { waktu: "desc" } });
+  const trx = await db.transaksi.findMany({ where: { dibatalkan: false }, orderBy: { waktu: "desc" } });
   const hari = new Map<string, { n: number; diskon: number; bersih: number; tunai: number; non: number }>();
   for (const t of trx) {
     const k = tanggalWaktuJakarta(t.waktu);
@@ -180,6 +228,17 @@ async function Omset() {
   }
   const bersih = trx.reduce((a, t) => a + t.total, 0);
   const diskon = trx.reduce((a, t) => a + t.diskon, 0);
+
+  const excelData = [...hari].map(([k, h]) => ({
+    Tanggal: k,
+    "Jumlah Transaksi": h.n,
+    "Omset Kotor (Rp)": h.bersih + h.diskon,
+    "Diskon (Rp)": h.diskon,
+    "Omset Bersih (Rp)": h.bersih,
+    "Tunai (Rp)": h.tunai,
+    "Nontunai (Rp)": h.non,
+  }));
+
   return (
     <>
       <div className="grid sm:grid-cols-3 gap-4 mb-4">
@@ -188,8 +247,13 @@ async function Omset() {
         ))}
       </div>
       <div className="kartu p-5 overflow-x-auto">
-        <h2 className="font-bold">Rekap Omset</h2>
-        <p className="text-[12px] text-slate-500 mb-3">Pendapatan penjualan bersih · Hanya dapat diakses Admin</p>
+        <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+          <div>
+            <h2 className="font-bold">Rekap Omset</h2>
+            <p className="text-[12px] text-slate-500">Pendapatan penjualan bersih (transaksi batal dikecualikan) · Khusus Admin</p>
+          </div>
+          <ExportExcelButton data={excelData} namaFile="Laporan_Rekap_Omset.xlsx" namaSheet="Rekap Omset" />
+        </div>
         <table className="tabel">
           <thead><tr><th>Tanggal</th><th>Transaksi</th><th>Omset kotor</th><th>Diskon</th><th>Omset bersih</th><th>Tunai</th><th>Nontunai</th></tr></thead>
           <tbody>

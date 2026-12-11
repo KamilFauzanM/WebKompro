@@ -1,13 +1,15 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { User, Mail, KeyRound, ArrowRight, UserPlus } from "lucide-react";
+import { User, Mail, KeyRound, Eye, EyeOff, ArrowRight, UserPlus } from "lucide-react";
 import { daftar } from "../login/actions";
 
 export default function Daftar() {
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   const [sibuk, setSibuk] = useState(false);
+  const [lihatSandi, setLihatSandi] = useState(false);
+  const [lihatUlang, setLihatUlang] = useState(false);
 
   return (
     <main className="min-h-screen grid place-items-center px-4 py-8">
@@ -46,13 +48,45 @@ export default function Daftar() {
         <label className="block mt-4 font-semibold" htmlFor="sandi">Kata sandi</label>
         <div className="relative mt-2">
           <KeyRound size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input id="sandi" name="sandi" type="password" required minLength={8} placeholder="Minimal 8 karakter" className="input pl-10" />
+          <input
+            id="sandi"
+            name="sandi"
+            type={lihatSandi ? "text" : "password"}
+            required
+            minLength={8}
+            placeholder="Minimal 8 karakter"
+            className="input pl-10 pr-10"
+          />
+          <button
+            type="button"
+            onClick={() => setLihatSandi((v) => !v)}
+            aria-label={lihatSandi ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-utama"
+          >
+            {lihatSandi ? <EyeOff size={16} /> : <Eye size={16} />}
+          </button>
         </div>
 
         <label className="block mt-4 font-semibold" htmlFor="ulang">Ulangi kata sandi</label>
         <div className="relative mt-2">
           <KeyRound size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input id="ulang" name="ulang" type="password" required minLength={8} placeholder="Ketik ulang kata sandi" className="input pl-10" />
+          <input
+            id="ulang"
+            name="ulang"
+            type={lihatUlang ? "text" : "password"}
+            required
+            minLength={8}
+            placeholder="Ketik ulang kata sandi"
+            className="input pl-10 pr-10"
+          />
+          <button
+            type="button"
+            onClick={() => setLihatUlang((v) => !v)}
+            aria-label={lihatUlang ? "Sembunyikan ulangi kata sandi" : "Tampilkan ulangi kata sandi"}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-utama"
+          >
+            {lihatUlang ? <EyeOff size={16} /> : <Eye size={16} />}
+          </button>
         </div>
 
         {error && <p className="mt-3 text-[12px] text-error bg-red-50 border border-error rounded-kontrol px-3 py-2">{error}</p>}

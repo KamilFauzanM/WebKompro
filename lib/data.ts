@@ -9,7 +9,7 @@ export async function ringkasan() {
   const [obat, transaksi, pengeluaran, pembayaranSupplier] = await Promise.all([
     db.obat.findMany({ include: { batch: true } }),
     db.transaksi.findMany({
-      where: { waktu: { gte: awal, lt: akhir } },
+      where: { waktu: { gte: awal, lt: akhir }, dibatalkan: false },
       include: { item: { select: { jumlah: true, hargaPokok: true } } },
     }),
     db.pengeluaran.findMany({ where: { waktu: { gte: awal, lt: akhir } }, select: { jumlah: true } }),

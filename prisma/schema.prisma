@@ -95,9 +95,12 @@ model Transaksi {
   total     Int
   metode    String          @default("Tunai")
   // NULL untuk transaksi yang dibuat sebelum kolom pembayaran ditambahkan.
-  dibayar   Int?
-  kembalian Int?
-  shiftId   Int?
+  dibayar        Int?
+  kembalian      Int?
+  dibatalkan     Boolean         @default(false)
+  alasanBatal    String?
+  dibatalkanPada DateTime?
+  shiftId        Int?
   shift     Shift?          @relation(fields: [shiftId], references: [id], onDelete: SetNull)
   item      ItemTransaksi[]
 

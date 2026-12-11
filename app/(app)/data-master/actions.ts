@@ -65,6 +65,75 @@ export async function hapusObat(fd: FormData) {
   ke("obat", { ok: `${o.nama} dihapus.` });
 }
 
+export type BarisImportObat = {
+  kode: string;
+  nama: string;
+  kategori: string;
+  pabrik: string;
+  satuan: string;
+  hargaBeli: number;
+  hargaJual: number;
+  minimum: number;
+};
+
+export async function importObatMassal(rows: BarisImportObat[]): Promise<{ ok: string } | { error: string }> {
+  await wajibLogin(true);
+  if (!Array.isArray(rows) || rows.length === 0) return { error: "File Excel kosong atau tidak memiliki baris data." };
+  if (rows.length > 500) return { error: "Maksimal 500 baris obat per sekali import." };
+
+  try {
+    let masuk = 0;
+    let diperbarui = 0;
+
+    await db.$transaction(async (tx) => {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const no = i + 2;
+        const kode = String(r.kode || "").trim().toUpperCase();
+        const nama = String(r.nama || "").trim();
+        const kategori = KATEGORI.includes(String(r.kategori || "").trim()) ? String(r.kategori).trim() : KATEGORI[0];
+        const namaPabrik = String(r.pabrik || "").trim();
+        const satuan = String(r.satuan || "Strip").trim() || "Strip";
+        const hargaBeli = Math.round(Number(r.hargaBeli) || 0);
+        const hargaJual = Math.round(Number(r.hargaJual) || 0);
+        const minimum = Math.round(Number(r.minimum) || 0);
+
+        if (!kode || !nama) throw new Error(`Baris ${no}: kolom Kode dan Nama wajib diisi.`);
+        if (hargaBeli < 0 || hargaJual <= 0 || minimum < 0) throw new Error(`Baris ${no} (${kode}): harga jual harus > 0 dan angka tidak boleh negatif.`);
+
+        let pabrikId: number | null = null;
+        if (namaPabrik) {
+          const p = await tx.pabrik.upsert({
+            where: { nama: namaPabrik },
+            update: {},
+            create: { nama: namaPabrik },
+          });
+          pabrikId = p.id;
+        }
+
+        const ada = await tx.obat.findUnique({ where: { kode }, select: { id: true } });
+        if (ada) {
+          await tx.obat.update({
+            where: { id: ada.id },
+            data: { nama, kategori, pabrikId, satuan, hargaBeli, hargaJual, minimum },
+          });
+          diperbarui++;
+        } else {
+          await tx.obat.create({
+            data: { kode, nama, kategori, pabrikId, satuan, hargaBeli, hargaJual, minimum },
+          });
+          masuk++;
+        }
+      }
+    }, { maxWait: 10_000, timeout: 25_000 });
+
+    revalidatePath("/", "layout");
+    return { ok: `Import selesai: ${masuk} obat baru ditambahkan, ${diperbarui} obat diperbarui.` };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Gagal mengimpor data obat." };
+  }
+}
+
 // ---------- Supplier ----------
 export async function simpanSupplier(fd: FormData) {
   await wajibLogin(true);

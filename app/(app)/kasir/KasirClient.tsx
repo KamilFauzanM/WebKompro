@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Plus, Minus, Trash2, Info, X } from "lucide-react";
+import { Search, Plus, Minus, Trash2, Info, ShoppingCart, ArrowDown } from "lucide-react";
 import { bayar } from "./actions";
 import { rupiah } from "@/lib/format";
 
@@ -32,16 +32,12 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
   const [pesan, setPesan] = useState<{ ok: boolean; teks: string } | null>(null);
   const [sibuk, setSibuk] = useState(false);
 
-  // State pop-up bawah layar (bottom sheet) saat klik + Tambah
-  const [pilihObat, setPilihObat] = useState<Obat | null>(null);
-  const [qtyPopup, setQtyPopup] = useState(1);
-  const [diskonPopup, setDiskonPopup] = useState(0);
-
   const tampil = useMemo(
     () => obat.filter((o) => (kat === KATEGORI[0] || o.kategori === kat) && (o.nama + o.kode).toLowerCase().includes(cari.toLowerCase())),
     [obat, cari, kat],
   );
   const baris = obat.filter((o) => (keranjang[o.id]?.jumlah || 0) > 0);
+  const totalUnit = baris.reduce((a, o) => a + keranjang[o.id].jumlah, 0);
   const subtotal = baris.reduce((a, o) => {
     const it = keranjang[o.id];
     return a + Math.max(0, o.harga * it.jumlah - it.diskonItem);
@@ -49,23 +45,7 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
   const total = Math.max(0, subtotal - diskon);
   const kembalian = metode === "Tunai" ? Math.max(0, tunai - total) : 0;
 
-  function bukaPopup(o: Obat) {
-    const existing = keranjang[o.id];
-    setPilihObat(o);
-    setQtyPopup(existing?.jumlah ? existing.jumlah : 1);
-    setDiskonPopup(existing?.diskonItem ?? 0);
-  }
-
-  function masukkanKeKeranjang() {
-    if (!pilihObat) return;
-    const jumlah = Math.min(pilihObat.stok, Math.max(1, qtyPopup));
-    const maxDiskon = pilihObat.harga * jumlah;
-    const diskonItem = Math.min(maxDiskon, Math.max(0, Math.round(diskonPopup)));
-    setKeranjang((p) => ({ ...p, [pilihObat.id]: { jumlah, diskonItem } }));
-    setPilihObat(null);
-  }
-
-  const ubahQtyKeranjang = (o: Obat, d: number) =>
+  const ubahQty = (o: Obat, d: number) =>
     setKeranjang((p) => {
       const cur = p[o.id] ?? { jumlah: 0, diskonItem: 0 };
       const nextQty = Math.min(o.stok, Math.max(0, cur.jumlah + d));
@@ -76,6 +56,18 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
       }
       return { ...p, [o.id]: { jumlah: nextQty, diskonItem: Math.min(cur.diskonItem, o.harga * nextQty) } };
     });
+
+  const ubahDiskonItem = (o: Obat, val: number) =>
+    setKeranjang((p) => {
+      const cur = p[o.id];
+      if (!cur) return p;
+      const maxD = o.harga * cur.jumlah;
+      return { ...p, [o.id]: { ...cur, diskonItem: Math.min(maxD, Math.max(0, val)) } };
+    });
+
+  function keKeranjang() {
+    document.getElementById("keranjang-kasir")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   async function proses() {
     setSibuk(true);
@@ -96,11 +88,9 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
     router.refresh();
   }
 
-  const subtotalPopup = pilihObat ? Math.max(0, pilihObat.harga * qtyPopup - Math.min(pilihObat.harga * qtyPopup, Math.max(0, diskonPopup))) : 0;
-
   return (
     <>
-      <div className="grid gap-5 lg:grid-cols-[1fr_380px] items-start">
+      <div className="grid gap-5 lg:grid-cols-[1fr_380px] items-start pb-20">
         <div>
           <div className="relative">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
@@ -113,18 +103,31 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
             ))}
           </div>
           <div className="grid sm:grid-cols-2 gap-4 mt-4">
-            {tampil.map((o) => (
-              <div key={o.id} className="kartu p-4">
-                <p className="font-bold">{o.nama}</p>
-                <p className="text-[12px] text-slate-500">{o.kode} · Stok {o.stok} {o.satuan.toLowerCase()} · {o.kategori}</p>
-                <div className="flex items-center justify-between mt-4">
-                  <p className="font-extrabold text-utama text-[18px]">{rupiah(o.harga)}</p>
-                  <button disabled={o.stok === 0} onClick={() => bukaPopup(o)} className="btn border border-bingkai text-utama disabled:opacity-40">
-                    <Plus size={16} />Tambah
-                  </button>
+            {tampil.map((o) => {
+              const qtyDiKeranjang = keranjang[o.id]?.jumlah || 0;
+              return (
+                <div key={o.id} className="kartu p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-bold">{o.nama}</p>
+                    {qtyDiKeranjang > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-lembut text-utama text-[11px] font-bold shrink-0">
+                        {qtyDiKeranjang} di keranjang
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[12px] text-slate-500">{o.kode} · Stok {o.stok} {o.satuan.toLowerCase()} · {o.kategori}</p>
+                  {o.batchFefo && (
+                    <p className="text-[11px] text-slate-400 mt-0.5">FEFO: {o.batchFefo.kodeBatch} · Exp {o.batchFefo.kedaluwarsa}</p>
+                  )}
+                  <div className="flex items-center justify-between mt-3">
+                    <p className="font-extrabold text-utama text-[18px]">{rupiah(o.harga)}</p>
+                    <button disabled={o.stok === 0} onClick={() => ubahQty(o, 1)} className="btn border border-bingkai text-utama disabled:opacity-40">
+                      <Plus size={16} />Tambah
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           <div className="mt-4 flex gap-3 p-4 rounded-kontrol bg-lembut text-[13px] text-utama">
             <Info size={16} className="shrink-0 mt-0.5" />
@@ -132,7 +135,7 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
           </div>
         </div>
 
-        <aside className="kartu p-5">
+        <aside id="keranjang-kasir" className="kartu p-5 scroll-mt-20">
           <div className="flex justify-between items-start">
             <h2 className="font-bold text-[16px]">Keranjang</h2>
             <button onClick={() => setKeranjang({})} className="text-[12px] font-bold text-utama">Kosongkan</button>
@@ -144,21 +147,35 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
             return (
               <div key={o.id} className="mt-3 pb-3 border-b border-bingkai">
                 <div className="flex justify-between">
-                  <button type="button" onClick={() => bukaPopup(o)} className="font-semibold text-left hover:text-utama">{o.nama}</button>
-                  <button onClick={() => ubahQtyKeranjang(o, -it.jumlah)} aria-label="Hapus"><Trash2 size={14} className="text-slate-500" /></button>
+                  <div>
+                    <p className="font-semibold">{o.nama}</p>
+                    {o.batchFefo && (
+                      <p className="text-[11px] text-slate-400">Batch {o.batchFefo.kodeBatch} · Exp {o.batchFefo.kedaluwarsa}</p>
+                    )}
+                  </div>
+                  <button onClick={() => ubahQty(o, -it.jumlah)} aria-label="Hapus"><Trash2 size={14} className="text-slate-500" /></button>
                 </div>
                 <div className="flex items-center justify-between mt-2">
                   <div className="flex items-center gap-2 border border-bingkai rounded-kontrol">
-                    <button className="p-2" onClick={() => ubahQtyKeranjang(o, -1)} aria-label="Kurangi"><Minus size={12} /></button>
+                    <button className="p-2" onClick={() => ubahQty(o, -1)} aria-label="Kurangi"><Minus size={12} /></button>
                     <span className="w-6 text-center font-semibold">{it.jumlah}</span>
-                    <button className="p-2" onClick={() => ubahQtyKeranjang(o, 1)} aria-label="Tambah"><Plus size={12} /></button>
+                    <button className="p-2" onClick={() => ubahQty(o, 1)} aria-label="Tambah"><Plus size={12} /></button>
                   </div>
                   <span className="text-[12px] text-slate-500">× {rupiah(o.harga)}</span>
                   <b>{rupiah(bersihItem)}</b>
                 </div>
-                {it.diskonItem > 0 && (
-                  <p className="mt-1 text-[11px] text-utama text-right">Diskon item: −{rupiah(it.diskonItem)}</p>
-                )}
+                <div className="mt-2 flex items-center justify-between gap-2 text-[12px]">
+                  <span className="text-slate-500">Diskon item (Rp)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={o.harga * it.jumlah}
+                    value={it.diskonItem || ""}
+                    onChange={(e) => ubahDiskonItem(o, Number(e.target.value) || 0)}
+                    placeholder="0"
+                    className="w-28 h-8 px-2 rounded-kontrol border border-bingkai text-right text-[12px]"
+                  />
+                </div>
               </div>
             );
           })}
@@ -189,98 +206,27 @@ export default function KasirClient({ obat }: { obat: Obat[] }) {
         </aside>
       </div>
 
-      {/* Pop-up tambah item dari bawah layar (Bottom Sheet) */}
-      {pilihObat && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 backdrop-blur-[1px]">
-          <div className="fixed inset-0" onClick={() => setPilihObat(null)} aria-hidden="true" />
-          <div className="relative z-10 w-full max-w-[480px] bg-white rounded-t-2xl border-t border-bingkai p-5 shadow-2xl">
-            <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto mb-3" />
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="font-extrabold text-[18px]">{pilihObat.nama}</h3>
-                <p className="text-[12px] text-slate-500">{pilihObat.kode} · {pilihObat.kategori}</p>
+      {/* Bottom Bar Total Bayar — klik untuk langsung scroll ke Keranjang */}
+      {baris.length > 0 && (
+        <div className="fixed bottom-[72px] md:bottom-5 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-24px)] max-w-[400px]">
+          <button
+            type="button"
+            onClick={keKeranjang}
+            className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-utama text-white shadow-xl hover:opacity-95 active:scale-[0.99] transition"
+          >
+            <div className="flex items-center gap-2.5 text-left">
+              <div className="grid place-items-center w-9 h-9 rounded-kontrol bg-white/15 shrink-0">
+                <ShoppingCart size={18} />
               </div>
-              <button
-                type="button"
-                onClick={() => setPilihObat(null)}
-                className="p-1.5 rounded-kontrol text-slate-500 hover:bg-slate-100"
-                aria-label="Tutup"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-3 text-[13px] bg-slate-50 rounded-kontrol p-3 border border-bingkai">
-              <div>
-                <p className="text-[11px] text-slate-500">Harga / {pilihObat.satuan.toLowerCase()}</p>
-                <p className="font-bold text-utama text-[15px]">{rupiah(pilihObat.harga)}</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-slate-500">Stok tersedia</p>
-                <p className="font-bold">{pilihObat.stok} {pilihObat.satuan}</p>
-              </div>
-              <div className="col-span-2 pt-2 border-t border-bingkai">
-                <p className="text-[11px] text-slate-500">Batch dipilih otomatis (FEFO)</p>
-                <p className="font-semibold text-teks">
-                  {pilihObat.batchFefo
-                    ? `${pilihObat.batchFefo.kodeBatch} · Kedaluwarsa ${pilihObat.batchFefo.kedaluwarsa}`
-                    : "—"}
-                </p>
+              <div className="leading-tight">
+                <p className="text-[11px] text-teal-100">{totalUnit} item · Total bayar pasien</p>
+                <p className="text-[17px] font-extrabold">{rupiah(total)}</p>
               </div>
             </div>
-
-            <div className="mt-4 flex items-center justify-between">
-              <div>
-                <p className="font-semibold text-[13px]">Jumlah</p>
-                <p className="text-[12px] text-slate-500">Satuan: {pilihObat.satuan}</p>
-              </div>
-              <div className="flex items-center gap-3 border border-bingkai rounded-kontrol px-1 py-1">
-                <button
-                  type="button"
-                  onClick={() => setQtyPopup((q) => Math.max(1, q - 1))}
-                  className="p-2 rounded-kontrol hover:bg-slate-100"
-                  aria-label="Kurangi jumlah"
-                >
-                  <Minus size={16} />
-                </button>
-                <span className="w-8 text-center font-extrabold text-[16px]">{qtyPopup}</span>
-                <button
-                  type="button"
-                  onClick={() => setQtyPopup((q) => Math.min(pilihObat.stok, q + 1))}
-                  className="p-2 rounded-kontrol hover:bg-slate-100"
-                  aria-label="Tambah jumlah"
-                >
-                  <Plus size={16} />
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <label className="font-semibold text-[13px]">Diskon per item (Rp)</label>
-              <input
-                type="number"
-                min={0}
-                max={pilihObat.harga * qtyPopup}
-                value={diskonPopup || ""}
-                onChange={(e) => setDiskonPopup(Math.max(0, Number(e.target.value) || 0))}
-                placeholder="0"
-                className="input mt-1"
-              />
-            </div>
-
-            <div className="mt-4 flex items-center justify-between bg-lembut rounded-kontrol px-4 py-2.5 text-utama">
-              <span className="text-[13px] font-semibold">Subtotal item</span>
-              <b className="text-[18px]">{rupiah(subtotalPopup)}</b>
-            </div>
-
-            <button
-              type="button"
-              onClick={masukkanKeKeranjang}
-              className="btn-utama w-full mt-4"
-            >
-              Masukkan ke keranjang
-            </button>
-          </div>
+            <span className="flex items-center gap-1 text-[12px] font-bold bg-white/15 px-3 py-1.5 rounded-full shrink-0">
+              Keranjang <ArrowDown size={14} />
+            </span>
+          </button>
         </div>
       )}
     </>

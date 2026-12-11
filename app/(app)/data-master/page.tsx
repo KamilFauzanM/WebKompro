@@ -11,6 +11,7 @@ import {
   simpanPabrik, hapusPabrik,
   simpanPengguna, aktifkanPengguna, aturUlangSandi,
 } from "./actions";
+import ImportObatExcel from "./ImportObatExcel";
 
 export const dynamic = "force-dynamic";
 const TABS = [
@@ -56,7 +57,9 @@ async function Obat({ edit }: { edit: number }) {
   ]);
   const o = obat.find((x) => x.id === edit);
   return (
-    <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
+    <div>
+      <ImportObatExcel />
+      <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
       <div className="kartu p-5 overflow-x-auto">
         <table className="tabel">
           <thead><tr><th>Kode / nama</th><th>Kategori</th><th>Pabrik</th><th>Satuan</th><th>Harga beli</th><th>Harga jual</th><th>Stok min.</th><th></th></tr></thead>
@@ -110,6 +113,7 @@ async function Obat({ edit }: { edit: number }) {
           <p className="mt-1 text-[12px] text-slate-500">Peringatan muncul saat stok layak jual di bawah angka ini.</p></div>
         <div className="flex gap-2"><button className="btn-utama flex-1">{o ? "Simpan perubahan" : "Tambah obat"}</button>{o && <Batal tab="obat" />}</div>
       </form>
+      </div>
     </div>
   );
 }
