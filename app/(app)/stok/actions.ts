@@ -72,6 +72,57 @@ export async function batalkanPemesanan(fd: FormData) {
   ke("pemesanan", { ok: `Pesanan ${p.nomor} dibatalkan.` });
 }
 
+export async function buatDrafDariSaran(fd: FormData) {
+  const sesi = await wajibLogin();
+  const supplierId = Number(fd.get("supplierId"));
+  const namaObat = String(fd.get("namaObat") || "").trim();
+  const satuan = String(fd.get("satuan") || "").trim().toLowerCase();
+  const jumlah = Number(fd.get("jumlah"));
+  const ringkasanAi = String(fd.get("ringkasanAi") || "").trim();
+
+  if (!Number.isSafeInteger(supplierId) || supplierId <= 0) {
+    ke("pemesanan", { galat: "Tambahkan minimal satu supplier di Data Master terlebih dahulu." });
+  }
+  if (!namaObat || !Number.isSafeInteger(jumlah) || jumlah <= 0) {
+    ke("pemesanan", { galat: "Data saran pemesanan tidak valid." });
+  }
+
+  let nomorBaru = "";
+  let galat: string | null = null;
+
+  try {
+    await db.$transaction(async (tx) => {
+      const sup = await tx.supplier.findUnique({ where: { id: supplierId }, select: { id: true } });
+      if (!sup) throw new Error("Supplier tidak ditemukan.");
+
+      const { awal, akhir, penandaTanggal } = rentangWaktuHariJakartaUtc();
+      const yyyy = String(penandaTanggal.getUTCFullYear());
+      const mm = String(penandaTanggal.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(penandaTanggal.getUTCDate()).padStart(2, "0");
+      const prefix = `SP-${yyyy}${mm}${dd}-`;
+
+      const hariIni = await tx.pemesanan.findMany({
+        where: { tanggal: { gte: awal, lt: akhir }, nomor: { startsWith: prefix } },
+        select: { nomor: true },
+        orderBy: { nomor: "desc" },
+        take: 1,
+      });
+      const lastSeq = hariIni[0] ? Number(hariIni[0].nomor.slice(prefix.length)) || 0 : 0;
+      nomorBaru = `${prefix}${String(lastSeq + 1).padStart(3, "0")}`;
+
+      const catatan = `[Saran AI] ${namaObat} — pesan ${jumlah} ${satuan}${ringkasanAi ? ` (${ringkasanAi})` : ""}`.slice(0, 500);
+      await tx.pemesanan.create({
+        data: { nomor: nomorBaru, supplierId, catatan, pembuatId: sesi.id, status: "Menunggu" },
+      });
+    }, { maxWait: 10_000, timeout: 20_000 });
+  } catch (error) {
+    galat = error instanceof Error ? error.message : "Gagal membuat draf pemesanan.";
+  }
+
+  if (galat) ke("pemesanan", { galat });
+  ke("pemesanan", { ok: `Draf pesanan ${nomorBaru} (${namaObat} · ${jumlah} ${satuan}) berhasil dibuat dari Saran AI.` });
+}
+
 // ---------- Stok Masuk (Multi-item, Konsinyasi, Diskon %, PPN %) ----------
 export type BarisStokMasuk = {
   obatId: number;

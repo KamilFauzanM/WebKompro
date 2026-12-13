@@ -6,6 +6,8 @@ import Tab from "@/components/Tab";
 import Lencana from "@/components/Lencana";
 import { buatPemesanan, batalkanPemesanan, sesuaikan } from "./actions";
 import StokMasukClient from "./StokMasukClient";
+import { ambilSaranRestok } from "@/lib/saran-restok";
+import PanelSaranAi from "@/components/PanelSaranAi";
 
 export const dynamic = "force-dynamic";
 const TABS = [
@@ -22,7 +24,7 @@ export default async function Stok({
 }) {
   await wajibLogin();
   const tab = TABS.some((item) => item.k === searchParams.tab) ? searchParams.tab! : "daftar";
-  const [batch, obat, supplier, pemesanan] = await Promise.all([
+  const [batch, obat, supplier, pemesanan, saranAi] = await Promise.all([
     db.batch.findMany({
       include: { obat: true, supplier: true },
       orderBy: [{ obat: { nama: "asc" } }, { kedaluwarsa: "asc" }],
@@ -30,6 +32,7 @@ export default async function Stok({
     db.obat.findMany({ orderBy: { nama: "asc" } }),
     db.supplier.findMany({ orderBy: { nama: "asc" } }),
     db.pemesanan.findMany({ include: { supplier: true, pembuat: true }, orderBy: { tanggal: "desc" }, take: 50 }),
+    tab === "pemesanan" ? ambilSaranRestok() : Promise.resolve([]),
   ]);
 
   const pesananAktif = pemesanan
@@ -105,7 +108,9 @@ export default async function Stok({
       )}
 
       {tab === "pemesanan" && (
-        <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
+        <div>
+          <PanelSaranAi saran={saranAi} supplier={supplier.map((s) => ({ id: s.id, nama: s.nama }))} />
+          <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
           <div className="kartu p-5 overflow-x-auto">
             <h2 className="font-bold mb-1">Daftar pemesanan (SP)</h2>
             <p className="text-[12px] text-slate-500 mb-3">Nomor pesanan otomatis dibuat (mis. SP-20261211-001) dan dipilih saat input Stok Masuk.</p>
@@ -179,6 +184,7 @@ export default async function Stok({
             <p className="text-[12px] text-slate-500">Nomor SP otomatis terbentuk saat disimpan.</p>
             <button className="btn-utama">Buat nomor pesanan</button>
           </form>
+          </div>
         </div>
       )}
 
